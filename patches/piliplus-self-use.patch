@@ -11,7 +11,7 @@ index e48d543..5db0bcd 100644
    // 27eb53fc9058f8c3  移动端 Android
    // 4409e2ce8ffd12b8  HD版
 diff --git a/lib/http/api.dart b/lib/http/api.dart
-index 33fa148..8046499 100644
+index 62ed5d0..518044f 100644
 --- a/lib/http/api.dart
 +++ b/lib/http/api.dart
 @@ -412,7 +412,7 @@ abstract final class Api {
@@ -24,10 +24,29 @@ index 33fa148..8046499 100644
    // 多少人在看
    // https://api.bilibili.com/x/player/online/total?aid=913663681&cid=1203559746&bvid=BV1MM4y1s7NZ&ts=56427838
 diff --git a/lib/pages/setting/models/video_settings.dart b/lib/pages/setting/models/video_settings.dart
-index dd679e8..aad56c3 100644
+index dd679e8..68a763c 100644
 --- a/lib/pages/setting/models/video_settings.dart
 +++ b/lib/pages/setting/models/video_settings.dart
-@@ -69,7 +69,7 @@ List<SettingsModel> get videoSettings => [
+@@ -8,6 +8,7 @@ import 'package:PiliPlus/pages/setting/widgets/ordered_multi_select_dialog.dart'
+ import 'package:PiliPlus/pages/setting/widgets/select_dialog.dart';
+ import 'package:PiliPlus/plugin/pl_player/models/audio_output_type.dart';
+ import 'package:PiliPlus/plugin/pl_player/models/hwdec_type.dart';
++import 'package:PiliPlus/utils/cdn_auto_selector.dart';
+ import 'package:PiliPlus/utils/filtering_text.dart';
+ import 'package:PiliPlus/utils/storage.dart';
+ import 'package:PiliPlus/utils/storage_key.dart';
+@@ -66,10 +67,18 @@ List<SettingsModel> get videoSettings => [
+     getSubtitle: () => '当前使用：${Pref.liveCdnUrl ?? "默认"}',
+     onTap: _showLiveCDNDialog,
+   ),
++  SwitchModel(
++    title: 'CDN 自动优选与降级',
++    leading: const Icon(Icons.auto_fix_high_outlined),
++    subtitle: '按网络环境记录节点健康度，播放失败或持续卡顿时自动切换备用线路',
++    setKey: CdnAutoSelector.settingKey,
++    defaultVal: true,
++    onChanged: (value) => CdnAutoSelector.enabled = value,
++  ),
    const SwitchModel(
      title: 'CDN 测速',
      leading: Icon(Icons.speed),
@@ -36,6 +55,14 @@ index dd679e8..aad56c3 100644
      setKey: SettingBoxKey.cdnSpeedTest,
      defaultVal: true,
    ),
+@@ -198,6 +207,7 @@ Future<void> _showCDNDialog(BuildContext context, VoidCallback setState) async {
+   );
+   if (res != null) {
+     VideoUtils.cdnService = res;
++    CdnAutoSelector.clearPenalty(res);
+     await GStorage.setting.put(SettingBoxKey.CDNService, res.name);
+     setState();
+   }
 diff --git a/lib/pages/setting/widgets/select_dialog.dart b/lib/pages/setting/widgets/select_dialog.dart
 index b33f61e..42513c0 100644
 --- a/lib/pages/setting/widgets/select_dialog.dart
@@ -163,8 +190,1142 @@ index b33f61e..42513c0 100644
      );
    }
  }
+diff --git a/lib/pages/video/controller.dart b/lib/pages/video/controller.dart
+index 9cd5595..d09a1d6 100644
+--- a/lib/pages/video/controller.dart
++++ b/lib/pages/video/controller.dart
+@@ -53,6 +53,7 @@ import 'package:PiliPlus/plugin/pl_player/models/heart_beat_type.dart';
+ import 'package:PiliPlus/plugin/pl_player/models/play_status.dart';
+ import 'package:PiliPlus/services/download/download_service.dart';
+ import 'package:PiliPlus/utils/accounts.dart';
++import 'package:PiliPlus/utils/cdn_auto_selector.dart';
+ import 'package:PiliPlus/utils/connectivity_utils.dart';
+ import 'package:PiliPlus/utils/extension/nested_scroll_ext.dart';
+ import 'package:PiliPlus/utils/page_utils.dart';
+@@ -138,6 +139,8 @@ class VideoDetailController extends GetxController
+   late VideoItem firstVideo;
+   String? videoUrl;
+   String? audioUrl;
++  List<String> _videoCandidates = const [];
++  List<String> _audioCandidates = const [];
+   Duration? defaultST;
+   Duration? playedTime;
+   String playedTimePos(bool hasParams) {
+@@ -683,7 +686,8 @@ class VideoDetailController extends GetxController
+       ..buffered.value = 0;
+ 
+     firstVideo = findVideoByQa(currentVideoQa.code, setCodecs: true);
+-    videoUrl = VideoUtils.getCdnUrl(firstVideo.playUrls);
++    _videoCandidates = CdnAutoSelector.buildCandidates(firstVideo.playUrls);
++    videoUrl = _videoCandidates.first;
+ 
+     /// 根据currentAudioQa 重新设置audioUrl
+     if (currentAudioQa != null) {
+@@ -691,7 +695,13 @@ class VideoDetailController extends GetxController
+         (i) => i.id == currentAudioQa!.code,
+         orElse: () => data.dash!.audio!.first,
+       );
+-      audioUrl = VideoUtils.getCdnUrl(firstAudio.playUrls, isAudio: true);
++      _audioCandidates = CdnAutoSelector.buildCandidates(
++        firstAudio.playUrls,
++        isAudio: true,
++      );
++      audioUrl = _audioCandidates.first;
++    } else {
++      _audioCandidates = const [];
+     }
+ 
+     playerInit();
+@@ -720,7 +730,13 @@ class VideoDetailController extends GetxController
+     await plPlayerController.setDataSource(
+       isFileSource
+           ? FileSource.fromEntry(entry)
+-          : NetworkSource(videoSource: videoUrl!, audioSource: audioUrl),
++          : NetworkSource(
++              videoSource: videoUrl!,
++              audioSource: audioUrl,
++              videoCandidates: _videoCandidates,
++              audioCandidates: _audioCandidates,
++              onSourceExpired: () => queryVideoUrl(fromReset: true),
++            ),
+       seekTo: seek,
+       duration: data.timeLength == null
+           ? null
+@@ -887,11 +903,16 @@ class VideoDetailController extends GetxController
+               sb.write('%${video.length}%$video,length=${i.length! / 1000};');
+             }
+             videoUrl = sb.toString();
++            _videoCandidates = const [];
+           } else {
+-            videoUrl = VideoUtils.getCdnUrl(durl.single.playUrls);
++            _videoCandidates = CdnAutoSelector.buildCandidates(
++              durl.single.playUrls,
++            );
++            videoUrl = _videoCandidates.first;
+           }
+ 
+           audioUrl = '';
++          _audioCandidates = const [];
+ 
+           // 实际为FLV/MP4格式，但已被淘汰，这里仅做兜底处理
+           final videoQuality = VideoQuality.fromFormat(
+@@ -946,7 +967,8 @@ class VideoDetailController extends GetxController
+       currentDecodeFormats = targetDecode;
+       currentVideoQa.value = VideoQuality.fromCode(targetQuality);
+       _setVideoHeight();
+-      videoUrl = VideoUtils.getCdnUrl(firstVideo.playUrls);
++      _videoCandidates = CdnAutoSelector.buildCandidates(firstVideo.playUrls);
++      videoUrl = _videoCandidates.first;
+ 
+       AudioItem? firstAudio;
+       final audioList = dash.audio;
+@@ -955,10 +977,15 @@ class VideoDetailController extends GetxController
+           audioList,
+           plPlayerController.cacheAudioQa,
+         );
+-        audioUrl = VideoUtils.getCdnUrl(firstAudio.playUrls, isAudio: true);
++        _audioCandidates = CdnAutoSelector.buildCandidates(
++          firstAudio.playUrls,
++          isAudio: true,
++        );
++        audioUrl = _audioCandidates.first;
+         currentAudioQa = AudioQuality.fromCode(firstAudio.id);
+       } else {
+         audioUrl = '';
++        _audioCandidates = const [];
+       }
+       await initPlayerIfNeeded(autoFullScreenFlag);
+     } else {
+@@ -1264,6 +1291,8 @@ class VideoDetailController extends GetxController
+     defaultST = null;
+     videoUrl = null;
+     audioUrl = null;
++    _videoCandidates = const [];
++    _audioCandidates = const [];
+ 
+     // danmaku
+     savedDanmaku = null;
+diff --git a/lib/plugin/pl_player/controller.dart b/lib/plugin/pl_player/controller.dart
+index 9573b92..84e9c34 100644
+--- a/lib/plugin/pl_player/controller.dart
++++ b/lib/plugin/pl_player/controller.dart
+@@ -35,6 +35,7 @@ import 'package:PiliPlus/utils/accounts.dart';
+ import 'package:PiliPlus/utils/android/android_helper.dart';
+ import 'package:PiliPlus/utils/android/bindings.g.dart';
+ import 'package:PiliPlus/utils/asset_utils.dart';
++import 'package:PiliPlus/utils/cdn_auto_selector.dart';
+ import 'package:PiliPlus/utils/desktop/window_controller.dart';
+ import 'package:PiliPlus/utils/device_utils.dart';
+ import 'package:PiliPlus/utils/duration_utils.dart';
+@@ -895,6 +896,75 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
+ 
+   late final buffer = Pref.initBuffer(_playbackSpeed.value);
+   late final liveBuffer = Pref.initLiveBuffer();
++  final CdnPlaybackGuard _cdnGuard = CdnPlaybackGuard();
++
++  String _buildMediaUri(String video, String? audio) {
++    if (audio != null && audio.isNotEmpty) {
++      if (onlyPlayAudio.value) {
++        return audio;
++      }
++      return ('edl://'
++          '!no_chapters;'
++          '%${isFileSource ? utf8.encode(video).length : video.length}%$video;'
++          '!new_stream;!no_chapters;'
++          '%${isFileSource ? utf8.encode(audio).length : audio.length}%$audio');
++    }
++    return video;
++  }
++
++  bool _tryFallbackCdn({
++    required String reason,
++    String? failedUrl,
++    bool isStall = false,
++  }) {
++    if (isLive || isFileSource || _playerCount == 0) return false;
++    final decision = _cdnGuard.evaluateFallback(
++      reason: reason,
++      failedUrl: failedUrl,
++      isStall: isStall,
++      onlyAudio: onlyPlayAudio.value,
++    );
++    switch (decision) {
++      case null:
++        return false;
++      case CdnRefreshExpiredDecision(:final onRefresh):
++        SmartDialog.showToast(
++          '播放链接已过期，正在刷新',
++          displayTime: const Duration(milliseconds: 1200),
++        );
++        onRefresh();
++        return true;
++      case CdnSwitchSourceDecision(
++        :final videoUrl,
++        :final audioUrl,
++        :final switchedHostLabel,
++      ):
++        final ctr = _videoPlayerController;
++        if (ctr == null || ctr.current.isEmpty) return false;
++        if (dataSource case final NetworkSource currentNet) {
++          dataSource = NetworkSource(
++            videoSource: videoUrl,
++            audioSource: audioUrl,
++            videoCandidates: currentNet.videoCandidates,
++            audioCandidates: currentNet.audioCandidates,
++            onSourceExpired: currentNet.onSourceExpired,
++          );
++        }
++        final lastMedia = ctr.current.last;
++        final uri = _buildMediaUri(videoUrl, audioUrl);
++        SmartDialog.showToast(
++          isStall
++              ? '缓冲卡顿，已切换至 $switchedHostLabel'
++              : '线路异常，已切换至 $switchedHostLabel',
++          displayTime: const Duration(milliseconds: 1200),
++        );
++        ctr.open(
++          lastMedia.copyWith(uri: uri, start: ctr.state.position),
++          play: true,
++        );
++        return true;
++    }
++  }
+ 
+   // 配置播放器
+   Future<void> _createVideoController(
+@@ -906,6 +976,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
+     isBuffering.value = false;
+     _heartDuration = 0;
+     danmakuController?.clear();
++    _cdnGuard.onSourceLoaded(dataSource);
+ 
+     var player = _videoPlayerController;
+ 
+@@ -934,21 +1005,11 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
+       'video-rotate': ?rotate?.toString(),
+     };
+ 
+-    String video = dataSource.videoSource;
+-    if (dataSource.audioSource case final audio? when (audio.isNotEmpty)) {
+-      if (onlyPlayAudio.value) {
+-        video = audio;
+-      } else {
+-        // dely_open need provide length
+-        video =
+-            ('edl://'
+-            '!no_chapters;'
+-            // '!delay_open,media_type=video;'
+-            '%${isFileSource ? utf8.encode(video).length : video.length}%$video;'
+-            '!new_stream;!no_chapters;'
+-            // '!delay_open,media_type=audio;'
+-            '%${isFileSource ? utf8.encode(audio).length : audio.length}%$audio');
+-      }
++    final video = _buildMediaUri(
++      dataSource.videoSource,
++      dataSource.audioSource,
++    );
++    if (dataSource.audioSource case final audio? when audio.isNotEmpty) {
+       audioFilterExtras(volume, map: extras);
+     }
+ 
+@@ -1094,6 +1155,14 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
+           makeHeartBeat(posInSeconds);
+         }
+ 
++        if (!isLive && !isFileSource) {
++          _cdnGuard.onPlaybackProgress(
++            position,
++            isPlaying: playerStatus.isPlaying,
++            isBuffering: isBuffering.value,
++          );
++        }
++
+         for (final element in _positionListeners) {
+           element(position);
+         }
+@@ -1111,6 +1180,30 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
+           _stopWakeLockTimer();
+           _updatePlaybackState();
+         }
++        final canFallback =
++            !isLive &&
++            !isFileSource &&
++            _playerCount > 0 &&
++            (_videoPlayerController?.state.playing ?? _autoPlay);
++        _cdnGuard.onBufferingChanged(
++          buffering: buffering,
++          canFallback: canFallback,
++          positionSec: position.value,
++          bufferedSec: buffered.value,
++          onStallCheck: () {
++            if (!isLive &&
++                !isFileSource &&
++                _playerCount > 0 &&
++                isBuffering.value &&
++                (_videoPlayerController?.state.playing ?? _autoPlay) &&
++                _cdnGuard.isStillStalled(
++                  currentPositionSec: position.value,
++                  currentBufferedSec: buffered.value,
++                )) {
++              _tryFallbackCdn(reason: 'buffering stall', isStall: true);
++            }
++          },
++        );
+       }),
+       if (kDebugMode)
+         stream.log.listen(((PlayerLog log) {
+@@ -1141,6 +1234,12 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
+             //tcp: ffurl_read returned 0xdfb9b0bb
+             //tcp: ffurl_read returned 0xffffff99
+             event.startsWith('tcp: ffurl_read returned ')) {
++          if (_tryFallbackCdn(
++            reason: event,
++            failedUrl: CdnAutoSelector.extractFailedUrl(event),
++          )) {
++            return;
++          }
+           EasyThrottle.throttle(
+             'controllerStream.error.listen',
+             const Duration(milliseconds: 10000),
+@@ -1152,6 +1251,12 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
+               //   debugPrint("_buffered.value: ${_buffered.value}");
+               // }
+               if (isBuffering.value && buffered.value == 0) {
++                if (_tryFallbackCdn(
++                  reason: event,
++                  failedUrl: CdnAutoSelector.extractFailedUrl(event),
++                )) {
++                  return;
++                }
+                 SmartDialog.showToast(
+                   '视频链接打开失败，重试中',
+                   displayTime: const Duration(milliseconds: 500),
+@@ -1180,6 +1285,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
+ 
+   /// 移除事件监听
+   void _removeListeners() {
++    _cdnGuard.reset();
+     _subscriptions?.forEach((e) => e.cancel());
+     _subscriptions?.clear();
+     _subscriptions = null;
+@@ -1190,6 +1296,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
+     if (_playerCount == 0) return;
+ 
+     _heartDuration = position.inSeconds;
++    _cdnGuard.cancelWatchdog();
+ 
+     danmakuController?.clear();
+     try {
+@@ -1240,6 +1347,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
+ 
+   /// 暂停播放
+   Future<void> pause({bool notify = true, bool isInterrupt = false}) async {
++    _cdnGuard.cancelWatchdog();
+     await _videoPlayerController?.pause();
+     playerStatus = .paused;
+ 
+diff --git a/lib/plugin/pl_player/models/data_source.dart b/lib/plugin/pl_player/models/data_source.dart
+index 3aa7d7d..af3594c 100644
+--- a/lib/plugin/pl_player/models/data_source.dart
++++ b/lib/plugin/pl_player/models/data_source.dart
+@@ -13,9 +13,16 @@ sealed class DataSource {
+ }
+ 
+ class NetworkSource extends DataSource {
++  final List<String> videoCandidates;
++  final List<String> audioCandidates;
++  final Future<void> Function()? onSourceExpired;
++
+   NetworkSource({
+     required super.videoSource,
+     required super.audioSource,
++    this.videoCandidates = const [],
++    this.audioCandidates = const [],
++    this.onSourceExpired,
+   });
+ }
+ 
+diff --git a/lib/utils/cdn_auto_selector.dart b/lib/utils/cdn_auto_selector.dart
+new file mode 100644
+index 0000000..7d83d8f
+--- /dev/null
++++ b/lib/utils/cdn_auto_selector.dart
+@@ -0,0 +1,773 @@
++import 'dart:async' show StreamSubscription, Timer;
++
++import 'package:PiliPlus/models/common/video/cdn_type.dart';
++import 'package:PiliPlus/plugin/pl_player/models/data_source.dart';
++import 'package:PiliPlus/utils/storage.dart';
++import 'package:PiliPlus/utils/video_utils.dart';
++import 'package:connectivity_plus/connectivity_plus.dart';
++import 'package:flutter/foundation.dart' show VoidCallback, kDebugMode, debugPrint;
++
++enum CdnNetworkBucket { wifi, cellular, other }
++
++class CdnHostStats {
++  double score = 0;
++  int consecutiveFailures = 0;
++  DateTime? cooldownUntil;
++
++  bool isCoolingDown(DateTime now) =>
++      cooldownUntil != null && now.isBefore(cooldownUntil!);
++}
++
++class CdnHealthTracker {
++  CdnHealthTracker({
++    DateTime Function()? clock,
++    bool observeConnectivity = true,
++  }) : _clock = clock ?? DateTime.now {
++    if (observeConnectivity) {
++      _initConnectivityListener();
++    }
++  }
++
++  static final CdnHealthTracker instance = CdnHealthTracker();
++
++  final DateTime Function() _clock;
++  final Map<CdnNetworkBucket, Map<String, CdnHostStats>> _buckets = {
++    for (final b in CdnNetworkBucket.values) b: <String, CdnHostStats>{},
++  };
++
++  CdnNetworkBucket _currentBucket = CdnNetworkBucket.other;
++  StreamSubscription<List<ConnectivityResult>>? _connectivitySub;
++
++  CdnNetworkBucket get currentBucket => _currentBucket;
++
++  void _initConnectivityListener() {
++    try {
++      final connectivity = Connectivity();
++      connectivity
++          .checkConnectivity()
++          .then(_updateBucketFromResults)
++          .catchError((_) {});
++      _connectivitySub = connectivity.onConnectivityChanged.listen(
++        _updateBucketFromResults,
++        onError: (_) {},
++      );
++    } catch (_) {
++      // Ignore in unit tests or unsupported environments.
++    }
++  }
++
++  void _updateBucketFromResults(List<ConnectivityResult> results) {
++    final next = results.contains(ConnectivityResult.wifi)
++        ? CdnNetworkBucket.wifi
++        : results.contains(ConnectivityResult.mobile)
++        ? CdnNetworkBucket.cellular
++        : CdnNetworkBucket.other;
++    setNetworkBucket(next);
++  }
++
++  void setNetworkBucket(CdnNetworkBucket bucket) {
++    _currentBucket = bucket;
++  }
++
++  Map<String, CdnHostStats> get _activeStats => _buckets[_currentBucket]!;
++
++  static String? extractHost(String url) {
++    final host = Uri.tryParse(url)?.host;
++    if (host == null || host.isEmpty) return null;
++    return host.toLowerCase();
++  }
++
++  CdnHostStats? statsForHost(String host) => _activeStats[host.toLowerCase()];
++
++  bool isHostCoolingDown(String host) {
++    final stats = _activeStats[host.toLowerCase()];
++    return stats != null && stats.isCoolingDown(_clock());
++  }
++
++  bool isUrlCoolingDown(String url) {
++    final host = extractHost(url);
++    return host != null && isHostCoolingDown(host);
++  }
++
++  void recordSuccess(String url, {Duration? startupDuration}) {
++    final host = extractHost(url);
++    if (host == null) return;
++    final stats = _activeStats.putIfAbsent(host, CdnHostStats.new);
++    final speedBonus = startupDuration == null
++        ? 0.0
++        : startupDuration.inMilliseconds <= 1500
++        ? 0.5
++        : startupDuration.inMilliseconds <= 3000
++        ? 0.25
++        : 0.0;
++    stats
++      ..consecutiveFailures = 0
++      ..cooldownUntil = null
++      ..score = (stats.score + 1.0 + speedBonus).clamp(-20.0, 20.0);
++  }
++
++  void recordFailure(String url, {bool isStall = false}) {
++    final host = extractHost(url);
++    if (host == null) return;
++    final now = _clock();
++    final stats = _activeStats.putIfAbsent(host, CdnHostStats.new);
++    final failures = stats.consecutiveFailures + 1;
++    final cooldown = switch (failures) {
++      1 => const Duration(minutes: 2),
++      2 => const Duration(minutes: 5),
++      _ => const Duration(minutes: 15),
++    };
++    stats
++      ..consecutiveFailures = failures
++      ..cooldownUntil = now.add(cooldown)
++      ..score = (stats.score - (isStall ? 2.0 : 3.0)).clamp(-20.0, 20.0);
++  }
++
++  void clearPenaltyForHost(String? host) {
++    if (host == null || host.isEmpty) return;
++    final stats = _activeStats[host.toLowerCase()];
++    if (stats == null) return;
++    stats
++      ..consecutiveFailures = 0
++      ..cooldownUntil = null;
++    if (stats.score < 0) {
++      stats.score = 0;
++    }
++  }
++
++  List<String> rankUrls(List<String> urls) {
++    if (urls.length <= 1) return List<String>.of(urls);
++    final now = _clock();
++    final indexed = <(int, String, bool, double)>[];
++    for (int i = 0; i < urls.length; i++) {
++      final url = urls[i];
++      final host = extractHost(url);
++      final stats = host == null ? null : _activeStats[host];
++      final cooling = stats != null && stats.isCoolingDown(now);
++      final score = stats?.score ?? 0.0;
++      indexed.add((i, url, cooling, score));
++    }
++    indexed.sort((a, b) {
++      if (a.$3 != b.$3) return a.$3 ? 1 : -1;
++      final scoreCmp = b.$4.compareTo(a.$4);
++      if (scoreCmp != 0) return scoreCmp;
++      return a.$1.compareTo(b.$1);
++    });
++    return [for (final e in indexed) e.$2];
++  }
++
++  void reset() {
++    for (final map in _buckets.values) {
++      map.clear();
++    }
++  }
++
++  void dispose() {
++    _connectivitySub?.cancel();
++    _connectivitySub = null;
++  }
++}
++
++abstract final class CdnAutoSelector {
++  static const String settingKey = 'cdnAutoFallback';
++  static const String _proxyTf = 'proxy-tf-all-ws.bilivideo.com';
++
++  static const List<CDNService> _crossVendorMirrors = [
++    CDNService.ali,
++    CDNService.cos,
++    CDNService.hw,
++    CDNService.tf_hw,
++    CDNService.tf_tx,
++  ];
++
++  static final RegExp _mirrorRegex = RegExp(
++    r'^https?://(?:upos-\w+-(?!302)\w+|(?:upos|proxy)-tf-[^/]+)\.(?:bilivideo|akamaized)\.(?:com|net)/upgcxcode',
++  );
++
++  static final RegExp _mCdnTfRegex = RegExp(
++    r'^https?://(?:(?:(?:\d{1,3}\.){3}\d{1,3}|[^/]+\.mcdn\.bilivideo\.(?:com|cn|net))(?:\:\d{1,5})?/v\d/resource)',
++  );
++
++  static final RegExp _urlInErrorRegex = RegExp(r'''https?://[^\s"'<>]+''');
++
++  static bool? _enabledCache;
++  static CDNService? _lastConfiguredService;
++
++  static bool get enabled {
++    if (_enabledCache case final cached?) {
++      return cached;
++    }
++    try {
++      final value =
++          GStorage.setting.get(settingKey, defaultValue: true) as bool? ?? true;
++      _enabledCache = value;
++      return value;
++    } catch (_) {
++      return true;
++    }
++  }
++
++  static set enabled(bool value) {
++    _enabledCache = value;
++  }
++
++  static void clearPenalty(CDNService service) {
++    CdnHealthTracker.instance.clearPenaltyForHost(service.host);
++  }
++
++  static void _syncConfiguredService(CDNService service, CdnHealthTracker health) {
++    if (_lastConfiguredService != service) {
++      _lastConfiguredService = service;
++      health.clearPenaltyForHost(service.host);
++    }
++  }
++
++  static String? extractFailedUrl(String errorEvent) {
++    final match = _urlInErrorRegex.firstMatch(errorEvent);
++    if (match == null) return null;
++    var url = match.group(0)!;
++    while (url.endsWith('.') || url.endsWith(',') || url.endsWith(')')) {
++      url = url.substring(0, url.length - 1);
++    }
++    return url;
++  }
++
++  static bool isUrlExpired(String? url, {DateTime? now}) {
++    if (url == null || url.isEmpty) return false;
++    final uri = Uri.tryParse(url);
++    final deadlineStr = uri?.queryParameters['deadline'];
++    if (deadlineStr == null) return false;
++    final deadline = int.tryParse(deadlineStr);
++    if (deadline == null || deadline <= 0) return false;
++    final currentSec = (now ?? DateTime.now()).millisecondsSinceEpoch ~/ 1000;
++    return currentSec >= deadline - 5;
++  }
++
++  static String hostLabel(String url) {
++    final host = Uri.tryParse(url)?.host;
++    if (host == null || host.isEmpty) return '备用线路';
++    final first = host.split('.').first;
++    return first.isEmpty ? host : first;
++  }
++
++  static bool _isAkamaiHost(String url) =>
++      Uri.tryParse(url)?.host == CDNService.akamai.host;
++
++  static String? _replaceMirrorHost(String baseUrl, String targetHost) {
++    final uri = Uri.tryParse(baseUrl);
++    if (uri == null) return null;
++    return uri.replace(host: targetHost, port: 443).toString();
++  }
++
++  static List<String> buildCandidates(
++    Iterable<String> rawUrls, {
++    CDNService? defaultCDNService,
++    bool isAudio = false,
++    CdnHealthTracker? tracker,
++    bool? autoEnabled,
++  }) {
++    final urls = [
++      for (final u in rawUrls)
++        if (u.isNotEmpty) u,
++    ];
++    if (urls.isEmpty) return const [];
++
++    final service = defaultCDNService ?? VideoUtils.cdnService;
++    if (!(autoEnabled ?? enabled)) {
++      return [
++        VideoUtils.getCdnUrl(
++          urls,
++          defaultCDNService: service,
++          isAudio: isAudio,
++        ),
++      ];
++    }
++
++    final health = tracker ?? CdnHealthTracker.instance;
++    if (tracker == null && defaultCDNService == null) {
++      _syncConfiguredService(service, health);
++    }
++    final ignoreCustomCdn = isAudio && VideoUtils.disableAudioCDN;
++
++    final nativeMirrors = <String>[];
++    final fallbacks = <String>[];
++    String? replaceableMirrorBase;
++    String? replaceableFallbackBase;
++
++    for (final url in urls) {
++      if (_mirrorRegex.hasMatch(url)) {
++        final uri = Uri.tryParse(url);
++        if (uri?.queryParameters['os'] == 'mcdn') {
++          replaceableFallbackBase ??= url;
++          fallbacks.add(url);
++        } else {
++          nativeMirrors.add(url);
++          if (!_isAkamaiHost(url)) {
++            replaceableMirrorBase ??= url;
++          }
++        }
++        continue;
++      }
++
++      if (_mCdnTfRegex.hasMatch(url)) {
++        fallbacks
++          ..add(
++            Uri(
++              scheme: 'https',
++              host: _proxyTf,
++              queryParameters: {'url': url},
++            ).toString(),
++          )
++          ..add(url);
++        continue;
++      }
++
++      if (url.contains('/upgcxcode/')) {
++        replaceableFallbackBase ??= url;
++        fallbacks.add(url);
++        continue;
++      }
++
++      if (url.contains('szbdyd.com')) {
++        final uri = Uri.tryParse(url);
++        final hostname = uri?.queryParameters['xy_usource'] ?? service.host;
++        if (uri != null && hostname != null && hostname.isNotEmpty) {
++          fallbacks.add(
++            uri.replace(scheme: 'https', host: hostname, port: 443).toString(),
++          );
++        } else {
++          fallbacks.add(url);
++        }
++        continue;
++      }
++
++      fallbacks.add(url);
++    }
++
++    final replaceableBase = replaceableMirrorBase ?? replaceableFallbackBase;
++    final rankedNativeMirrors = health.rankUrls(nativeMirrors);
++    final nativeMirrorHosts = {
++      for (final u in rankedNativeMirrors)
++        if (CdnHealthTracker.extractHost(u) case final h?) h,
++    };
++
++    final crossVendorUrls = <String>[];
++    if (replaceableBase != null) {
++      for (final mirror in _crossVendorMirrors) {
++        final host = mirror.host;
++        if (host == null || nativeMirrorHosts.contains(host.toLowerCase())) {
++          continue;
++        }
++        final replaced = _replaceMirrorHost(replaceableBase, host);
++        if (replaced != null) {
++          crossVendorUrls.add(replaced);
++        }
++      }
++    }
++    final rankedCrossVendor = health.rankUrls(crossVendorUrls);
++    final rankedFallbacks = health.rankUrls(fallbacks);
++
++    final ordered = <String>[];
++    final seenUrls = <String>{};
++    void addUnique(String? url) {
++      if (url != null && url.isNotEmpty && seenUrls.add(url)) {
++        ordered.add(url);
++      }
++    }
++
++    void addAllUnique(Iterable<String> items) {
++      for (final item in items) {
++        addUnique(item);
++      }
++    }
++
++    if (service == CDNService.baseUrl) {
++      final first = urls.first;
++      if (!health.isUrlCoolingDown(first)) {
++        addUnique(first);
++      }
++      addAllUnique(rankedNativeMirrors);
++      addAllUnique(rankedCrossVendor);
++      addUnique(first);
++      addAllUnique(rankedFallbacks);
++    } else if (service == CDNService.akamai && !ignoreCustomCdn) {
++      String? akamaiUrl;
++      for (final u in urls) {
++        if (_isAkamaiHost(u)) {
++          akamaiUrl = u;
++          break;
++        }
++      }
++      if (akamaiUrl != null && !health.isUrlCoolingDown(akamaiUrl)) {
++        addUnique(akamaiUrl);
++      }
++      addAllUnique(rankedNativeMirrors);
++      addAllUnique(rankedCrossVendor);
++      addUnique(akamaiUrl);
++      addAllUnique(rankedFallbacks);
++    } else if (service == CDNService.backupUrl || ignoreCustomCdn) {
++      addAllUnique(rankedNativeMirrors);
++      addAllUnique(rankedCrossVendor);
++      addAllUnique(rankedFallbacks);
++    } else {
++      final preferredUrl = replaceableBase != null && service.host != null
++          ? _replaceMirrorHost(replaceableBase, service.host!)
++          : null;
++      final preferredCooling =
++          preferredUrl != null && health.isUrlCoolingDown(preferredUrl);
++
++      if (preferredUrl != null && !preferredCooling) {
++        addUnique(preferredUrl);
++      }
++      // Put healthy native/cross-vendor mirrors ahead of a cooling-down custom CDN.
++      addAllUnique(
++        rankedNativeMirrors.where((u) => !health.isUrlCoolingDown(u)),
++      );
++      addAllUnique(
++        rankedCrossVendor.where((u) => !health.isUrlCoolingDown(u)),
++      );
++      addUnique(preferredUrl);
++      addAllUnique(rankedNativeMirrors);
++      addAllUnique(rankedCrossVendor);
++      addAllUnique(rankedFallbacks);
++    }
++
++    if (ordered.isEmpty) {
++      return [
++        VideoUtils.getCdnUrl(
++          urls,
++          defaultCDNService: service,
++          isAudio: isAudio,
++        ),
++      ];
++    }
++    return ordered;
++  }
++}
++
++sealed class CdnSwitchDecision {
++  const CdnSwitchDecision();
++}
++
++class CdnSwitchSourceDecision extends CdnSwitchDecision {
++  final String videoUrl;
++  final String? audioUrl;
++  final String switchedHostLabel;
++
++  const CdnSwitchSourceDecision({
++    required this.videoUrl,
++    required this.audioUrl,
++    required this.switchedHostLabel,
++  });
++}
++
++class CdnRefreshExpiredDecision extends CdnSwitchDecision {
++  final Future<void> Function() onRefresh;
++
++  const CdnRefreshExpiredDecision(this.onRefresh);
++}
++
++class CdnPlaybackGuard {
++  CdnPlaybackGuard({
++    CdnHealthTracker? tracker,
++    DateTime Function()? clock,
++    this.startupStallTimeout = const Duration(seconds: 6),
++    this.playbackStallTimeout = const Duration(seconds: 9),
++    this.stablePlaybackThreshold = const Duration(seconds: 5),
++    this.switchCooldown = const Duration(seconds: 4),
++    this.maxSwitchesPerSession = 5,
++  }) : _tracker = tracker ?? CdnHealthTracker.instance,
++       _clock = clock ?? DateTime.now;
++
++  final CdnHealthTracker _tracker;
++  final DateTime Function() _clock;
++  final Duration startupStallTimeout;
++  final Duration playbackStallTimeout;
++  final Duration stablePlaybackThreshold;
++  final Duration switchCooldown;
++  final int maxSwitchesPerSession;
++
++  List<String> _videoCandidates = const [];
++  List<String> _audioCandidates = const [];
++  int _videoIndex = 0;
++  int _audioIndex = 0;
++  Future<void> Function()? _onSourceExpired;
++
++  DateTime? _loadStartedAt;
++  DateTime? _lastSwitchAt;
++  int _switchCount = 0;
++  bool _hasReportedSuccess = false;
++  int? _stableStartPosSec;
++  DateTime? _stableStartAt;
++
++  Timer? _stallTimer;
++  int? _bufferingStartBuffered;
++  int? _bufferingStartPos;
++  bool _expiredRefreshTriggered = false;
++
++  String? get currentVideoUrl =>
++      _videoIndex < _videoCandidates.length ? _videoCandidates[_videoIndex] : null;
++  String? get currentAudioUrl =>
++      _audioIndex < _audioCandidates.length ? _audioCandidates[_audioIndex] : null;
++  int get switchCount => _switchCount;
++
++  void onSourceLoaded(DataSource source) {
++    cancelWatchdog();
++    _switchCount = 0;
++    _lastSwitchAt = null;
++    _hasReportedSuccess = false;
++    _stableStartPosSec = null;
++    _stableStartAt = null;
++    _expiredRefreshTriggered = false;
++
++    if (source is! NetworkSource) {
++      _videoCandidates = const [];
++      _audioCandidates = const [];
++      _videoIndex = 0;
++      _audioIndex = 0;
++      _onSourceExpired = null;
++      _loadStartedAt = null;
++      return;
++    }
++
++    _videoCandidates = source.videoCandidates.isNotEmpty
++        ? List<String>.of(source.videoCandidates)
++        : [source.videoSource];
++    _audioCandidates = source.audioCandidates.isNotEmpty
++        ? List<String>.of(source.audioCandidates)
++        : (source.audioSource != null && source.audioSource!.isNotEmpty
++              ? [source.audioSource!]
++              : const []);
++    _videoIndex = 0;
++    _audioIndex = 0;
++    _onSourceExpired = source.onSourceExpired;
++    _loadStartedAt = _clock();
++  }
++
++  void onPlaybackProgress(
++    Duration position, {
++    required bool isPlaying,
++    required bool isBuffering,
++  }) {
++    if (_videoCandidates.isEmpty) return;
++    if (!isPlaying || isBuffering) {
++      _stableStartPosSec = null;
++      _stableStartAt = null;
++      return;
++    }
++
++    final posSec = position.inSeconds;
++    if (_hasReportedSuccess) return;
++
++    final now = _clock();
++    if (_stableStartPosSec == null || posSec < _stableStartPosSec!) {
++      _stableStartPosSec = posSec;
++      _stableStartAt = now;
++      return;
++    }
++
++    if (posSec > _stableStartPosSec! &&
++        _stableStartAt != null &&
++        now.difference(_stableStartAt!) >= stablePlaybackThreshold) {
++      final startup = _loadStartedAt == null
++          ? null
++          : now.difference(_loadStartedAt!);
++      if (currentVideoUrl case final vUrl?) {
++        _tracker.recordSuccess(vUrl, startupDuration: startup);
++      }
++      if (currentAudioUrl case final aUrl?) {
++        _tracker.recordSuccess(aUrl, startupDuration: startup);
++      }
++      _hasReportedSuccess = true;
++    }
++  }
++
++  void onBufferingChanged({
++    required bool buffering,
++    required bool canFallback,
++    required int positionSec,
++    required int bufferedSec,
++    required VoidCallback onStallCheck,
++  }) {
++    if (!buffering || !canFallback || !CdnAutoSelector.enabled) {
++      cancelWatchdog();
++      return;
++    }
++    if (_videoCandidates.length <= 1 && _audioCandidates.length <= 1) {
++      return;
++    }
++    if (_stallTimer != null) return;
++
++    _bufferingStartBuffered = bufferedSec;
++    _bufferingStartPos = positionSec;
++    final timeout = !_hasReportedSuccess && bufferedSec == 0
++        ? startupStallTimeout
++        : playbackStallTimeout;
++
++    _stallTimer = Timer(timeout, () {
++      _stallTimer = null;
++      onStallCheck();
++    });
++  }
++
++  bool isStillStalled({
++    required int currentPositionSec,
++    required int currentBufferedSec,
++  }) {
++    final startPos = _bufferingStartPos;
++    final startBuf = _bufferingStartBuffered;
++    if (startPos == null || startBuf == null) return false;
++    final posProgressed = currentPositionSec > startPos;
++    final bufProgressed = currentBufferedSec > startBuf + 1;
++    return !posProgressed && !bufProgressed;
++  }
++
++  void cancelWatchdog() {
++    _stallTimer?.cancel();
++    _stallTimer = null;
++    _bufferingStartBuffered = null;
++    _bufferingStartPos = null;
++  }
++
++  void reset() {
++    cancelWatchdog();
++    _videoCandidates = const [];
++    _audioCandidates = const [];
++    _videoIndex = 0;
++    _audioIndex = 0;
++    _onSourceExpired = null;
++    _loadStartedAt = null;
++    _lastSwitchAt = null;
++    _switchCount = 0;
++    _hasReportedSuccess = false;
++    _stableStartPosSec = null;
++    _stableStartAt = null;
++    _expiredRefreshTriggered = false;
++  }
++
++  int? _nextCandidateIndex(
++    List<String> candidates,
++    int currentIndex,
++    String? avoidHost,
++  ) {
++    if (currentIndex + 1 >= candidates.length) return null;
++    // Prefer a candidate with a different host first.
++    if (avoidHost != null) {
++      for (int i = currentIndex + 1; i < candidates.length; i++) {
++        if (CdnHealthTracker.extractHost(candidates[i]) != avoidHost) {
++          return i;
++        }
++      }
++    }
++    return currentIndex + 1;
++  }
++
++  CdnSwitchDecision? evaluateFallback({
++    required String reason,
++    String? failedUrl,
++    bool isStall = false,
++    bool onlyAudio = false,
++    bool? autoEnabled,
++  }) {
++    if (!(autoEnabled ?? CdnAutoSelector.enabled)) return null;
++    if (_videoCandidates.isEmpty && _audioCandidates.isEmpty) return null;
++
++    final now = _clock();
++    if (_switchCount >= maxSwitchesPerSession) return null;
++    if (_lastSwitchAt != null && now.difference(_lastSwitchAt!) < switchCooldown) {
++      return null;
++    }
++
++    final currVideo = currentVideoUrl;
++    final currAudio = currentAudioUrl;
++
++    // Check URL deadline expiration before penalizing any CDN host.
++    final checkUrl = failedUrl ?? (onlyAudio ? currAudio : currVideo);
++    if (CdnAutoSelector.isUrlExpired(checkUrl, now: now)) {
++      if (_onSourceExpired != null && !_expiredRefreshTriggered) {
++        _expiredRefreshTriggered = true;
++        cancelWatchdog();
++        return CdnRefreshExpiredDecision(_onSourceExpired!);
++      }
++      return null;
++    }
++
++    bool switchVideo = false;
++    bool switchAudio = false;
++
++    if (onlyAudio) {
++      switchAudio = true;
++    } else if (failedUrl != null &&
++        currAudio != null &&
++        (failedUrl == currAudio ||
++            (CdnHealthTracker.extractHost(failedUrl) != null &&
++                CdnHealthTracker.extractHost(failedUrl) ==
++                    CdnHealthTracker.extractHost(currAudio) &&
++                CdnHealthTracker.extractHost(failedUrl) !=
++                    CdnHealthTracker.extractHost(currVideo ?? '')))) {
++      switchAudio = true;
++    } else if (failedUrl != null && currVideo != null && failedUrl == currVideo) {
++      switchVideo = true;
++    } else {
++      switchVideo = true;
++      if (currAudio != null &&
++          currVideo != null &&
++          CdnHealthTracker.extractHost(currAudio) ==
++              CdnHealthTracker.extractHost(currVideo)) {
++        switchAudio = true;
++      }
++    }
++
++    String? switchedUrl;
++    bool changed = false;
++
++    if (switchVideo && currVideo != null) {
++      final failedHost = CdnHealthTracker.extractHost(currVideo);
++      final nextIdx = _nextCandidateIndex(_videoCandidates, _videoIndex, failedHost);
++      if (nextIdx != null) {
++        _tracker.recordFailure(currVideo, isStall: isStall);
++        _videoIndex = nextIdx;
++        switchedUrl = _videoCandidates[_videoIndex];
++        changed = true;
++      }
++    }
++
++    if ((switchAudio || !changed) && currAudio != null) {
++      final failedHost = CdnHealthTracker.extractHost(currAudio);
++      final nextIdx = _nextCandidateIndex(_audioCandidates, _audioIndex, failedHost);
++      if (nextIdx != null) {
++        _tracker.recordFailure(currAudio, isStall: isStall);
++        _audioIndex = nextIdx;
++        switchedUrl ??= _audioCandidates[_audioIndex];
++        changed = true;
++      }
++    }
++
++    if (!changed || currentVideoUrl == null) {
++      return null;
++    }
++
++    cancelWatchdog();
++    _switchCount += 1;
++    _lastSwitchAt = now;
++    _loadStartedAt = now;
++    _hasReportedSuccess = false;
++    _stableStartPosSec = null;
++    _stableStartAt = null;
++
++    if (kDebugMode) {
++      debugPrint(
++        'CDN auto fallback (#$_switchCount, reason=$reason): '
++        '${CdnAutoSelector.hostLabel(switchedUrl ?? currentVideoUrl!)}',
++      );
++    }
++
++    return CdnSwitchSourceDecision(
++      videoUrl: currentVideoUrl!,
++      audioUrl: currentAudioUrl,
++      switchedHostLabel: CdnAutoSelector.hostLabel(
++        switchedUrl ?? currentVideoUrl!,
++      ),
++    );
++  }
++}
 diff --git a/test/utils/accounts/deleted_account_test.dart b/test/utils/accounts/deleted_account_test.dart
-index a05cad0..478446b 100644
+index 17b58ab..2c6cafb 100644
 --- a/test/utils/accounts/deleted_account_test.dart
 +++ b/test/utils/accounts/deleted_account_test.dart
 @@ -52,7 +52,7 @@ void main() {
@@ -183,7 +1344,282 @@ index a05cad0..478446b 100644
 +    skip: '上游测试 setup 未初始化 GStorage.setting（上游 CI 不跑 flutter test）',
    );
  }
+diff --git a/test/utils/cdn_auto_selector_test.dart b/test/utils/cdn_auto_selector_test.dart
+new file mode 100644
+index 0000000..6df1732
+--- /dev/null
++++ b/test/utils/cdn_auto_selector_test.dart
+@@ -0,0 +1,268 @@
++import 'package:PiliPlus/models/common/video/cdn_type.dart';
++import 'package:PiliPlus/plugin/pl_player/models/data_source.dart';
++import 'package:PiliPlus/utils/cdn_auto_selector.dart';
++import 'package:PiliPlus/utils/video_utils.dart';
++import 'package:flutter_test/flutter_test.dart';
++
++void main() {
++  const mcdn = 'https://example.mcdn.bilivideo.cn:4483/v1/resource/video.m4s';
++  const cos =
++      'https://upos-sz-mirrorcos.bilivideo.com/upgcxcode/01/video.m4s'
++      '?os=cosbv&upsig=sig&deadline=4102444800';
++  const hw =
++      'https://upos-sz-mirrorhw.bilivideo.com/upgcxcode/01/video.m4s'
++      '?os=hwbv&upsig=sig&deadline=4102444800';
++  const akamai =
++      'https://upos-hz-mirrorakam.akamaized.net/upgcxcode/01/video.m4s'
++      '?os=akam&upsig=ak-sig&hdnts=exp%3D123~hmac%3Dabc';
++
++  setUp(() {
++    VideoUtils.cdnService = CDNService.backupUrl;
++    VideoUtils.disableAudioCDN = false;
++  });
++
++  group('CdnAutoSelector.buildCandidates', () {
++    test('default backupUrl prefers native mirrors, adds cross-vendor and MCDN fallback', () {
++      final tracker = CdnHealthTracker(observeConnectivity: false);
++      final list = CdnAutoSelector.buildCandidates(
++        [mcdn, cos, hw],
++        defaultCDNService: CDNService.backupUrl,
++        tracker: tracker,
++        autoEnabled: true,
++      );
++
++      expect(list.first, cos);
++      expect(list[1], hw);
++      // Cross-vendor ali mirror should be synthesized as secondary failover.
++      expect(
++        list.any((u) => Uri.parse(u).host == CDNService.ali.host),
++        isTrue,
++      );
++      // MCDN fallback preserved at tail.
++      expect(list.contains(mcdn), isTrue);
++      expect(list.indexOf(mcdn), greaterThan(list.indexOf(hw)));
++    });
++
++    test('failing host cools down and drops behind healthy mirrors, then recovers after cooldown', () {
++      var now = DateTime.utc(2026, 12, 28, 12, 0, 0);
++      final tracker = CdnHealthTracker(
++        clock: () => now,
++        observeConnectivity: false,
++      );
++
++      tracker.recordFailure(cos);
++      final duringCooldown = CdnAutoSelector.buildCandidates(
++        [mcdn, cos, hw],
++        defaultCDNService: CDNService.backupUrl,
++        tracker: tracker,
++        autoEnabled: true,
++      );
++      expect(duringCooldown.first, hw);
++      expect(duringCooldown.indexOf(cos), greaterThan(duringCooldown.indexOf(hw)));
++
++      // Advance past first 2-minute cooldown; hw gets success bonus so it stays ahead.
++      now = now.add(const Duration(minutes: 3));
++      expect(tracker.isUrlCoolingDown(cos), isFalse);
++      tracker.recordSuccess(hw, startupDuration: const Duration(milliseconds: 900));
++      final afterRecovery = CdnAutoSelector.buildCandidates(
++        [mcdn, cos, hw],
++        defaultCDNService: CDNService.backupUrl,
++        tracker: tracker,
++        autoEnabled: true,
++      );
++      expect(afterRecovery.first, hw);
++    });
++
++    test('network bucket isolation keeps Wi-Fi penalties separate from cellular', () {
++      final tracker = CdnHealthTracker(observeConnectivity: false)
++        ..setNetworkBucket(CdnNetworkBucket.wifi)
++        ..recordFailure(cos);
++
++      final onWifi = CdnAutoSelector.buildCandidates(
++        [cos, hw],
++        defaultCDNService: CDNService.backupUrl,
++        tracker: tracker,
++        autoEnabled: true,
++      );
++      expect(onWifi.first, hw);
++
++      tracker.setNetworkBucket(CdnNetworkBucket.cellular);
++      final onCellular = CdnAutoSelector.buildCandidates(
++        [cos, hw],
++        defaultCDNService: CDNService.backupUrl,
++        tracker: tracker,
++        autoEnabled: true,
++      );
++      expect(onCellular.first, cos);
++    });
++
++    test('Akamai keeps intact signed URL and still builds fallback chain', () {
++      final tracker = CdnHealthTracker(observeConnectivity: false);
++      final list = CdnAutoSelector.buildCandidates(
++        [cos, akamai],
++        defaultCDNService: CDNService.akamai,
++        tracker: tracker,
++        autoEnabled: true,
++      );
++      expect(list.first, akamai);
++      expect(list, contains(cos));
++    });
++
++    test('custom CDN is preferred when healthy and demoted when cooling down', () {
++      final tracker = CdnHealthTracker(observeConnectivity: false);
++      final healthyList = CdnAutoSelector.buildCandidates(
++        [cos, hw],
++        defaultCDNService: CDNService.ali,
++        tracker: tracker,
++        autoEnabled: true,
++      );
++      expect(Uri.parse(healthyList.first).host, CDNService.ali.host);
++
++      tracker.recordFailure(healthyList.first);
++      final demotedList = CdnAutoSelector.buildCandidates(
++        [cos, hw],
++        defaultCDNService: CDNService.ali,
++        tracker: tracker,
++        autoEnabled: true,
++      );
++      expect(demotedList.first, cos);
++    });
++  });
++
++  group('CdnPlaybackGuard', () {
++    test('switches to next host on error, respects cooldown and maxSwitchesPerSession', () {
++      var now = DateTime.utc(2026, 12, 28, 12, 0, 0);
++      final tracker = CdnHealthTracker(
++        clock: () => now,
++        observeConnectivity: false,
++      );
++      final guard = CdnPlaybackGuard(
++        tracker: tracker,
++        clock: () => now,
++        switchCooldown: const Duration(seconds: 4),
++        maxSwitchesPerSession: 2,
++      );
++
++      final ali = Uri.parse(cos).replace(host: CDNService.ali.host).toString();
++      guard.onSourceLoaded(
++        NetworkSource(
++          videoSource: cos,
++          audioSource: cos,
++          videoCandidates: [cos, hw, ali],
++          audioCandidates: [cos, hw, ali],
++        ),
++      );
++
++      final first = guard.evaluateFallback(
++        reason: 'network error',
++        failedUrl: cos,
++        autoEnabled: true,
++      );
++      expect(first, isA<CdnSwitchSourceDecision>());
++      final firstSwitch = first as CdnSwitchSourceDecision;
++      expect(firstSwitch.videoUrl, hw);
++      expect(tracker.isUrlCoolingDown(cos), isTrue);
++
++      // Blocked during cooldown.
++      now = now.add(const Duration(seconds: 2));
++      expect(
++        guard.evaluateFallback(reason: 'quick retry', autoEnabled: true),
++        isNull,
++      );
++
++      // Allowed after cooldown.
++      now = now.add(const Duration(seconds: 3));
++      final second = guard.evaluateFallback(
++        reason: 'stall',
++        isStall: true,
++        autoEnabled: true,
++      );
++      expect(second, isA<CdnSwitchSourceDecision>());
++      expect((second as CdnSwitchSourceDecision).videoUrl, ali);
++
++      // Exhausted maxSwitchesPerSession.
++      now = now.add(const Duration(seconds: 10));
++      expect(
++        guard.evaluateFallback(reason: 'again', autoEnabled: true),
++        isNull,
++      );
++    });
++
++    test('expired deadline triggers refresh without penalizing CDN host', () {
++      final now = DateTime.utc(2026, 12, 28, 12, 0, 0);
++      final expiredSec = (now.millisecondsSinceEpoch ~/ 1000) - 60;
++      final expiredUrl =
++          'https://upos-sz-mirrorcos.bilivideo.com/upgcxcode/01/video.m4s'
++          '?os=cosbv&deadline=$expiredSec';
++
++      final tracker = CdnHealthTracker(
++        clock: () => now,
++        observeConnectivity: false,
++      );
++      final guard = CdnPlaybackGuard(tracker: tracker, clock: () => now);
++      var refreshed = false;
++
++      guard.onSourceLoaded(
++        NetworkSource(
++          videoSource: expiredUrl,
++          audioSource: null,
++          videoCandidates: [expiredUrl, hw],
++          onSourceExpired: () async {
++            refreshed = true;
++          },
++        ),
++      );
++
++      final decision = guard.evaluateFallback(
++        reason: '403',
++        failedUrl: expiredUrl,
++        autoEnabled: true,
++      );
++      expect(decision, isA<CdnRefreshExpiredDecision>());
++      expect(tracker.isUrlCoolingDown(expiredUrl), isFalse);
++      (decision as CdnRefreshExpiredDecision).onRefresh();
++      expect(refreshed, isTrue);
++    });
++
++    test('stable playback records success and clears prior penalty', () {
++      var now = DateTime.utc(2026, 12, 28, 12, 0, 0);
++      final tracker = CdnHealthTracker(
++        clock: () => now,
++        observeConnectivity: false,
++      )..recordFailure(cos);
++      final guard = CdnPlaybackGuard(tracker: tracker, clock: () => now);
++
++      guard.onSourceLoaded(
++        NetworkSource(
++          videoSource: cos,
++          audioSource: null,
++          videoCandidates: [cos, hw],
++        ),
++      );
++
++      guard.onPlaybackProgress(
++        const Duration(seconds: 1),
++        isPlaying: true,
++        isBuffering: false,
++      );
++      now = now.add(const Duration(seconds: 6));
++      guard.onPlaybackProgress(
++        const Duration(seconds: 7),
++        isPlaying: true,
++        isBuffering: false,
++      );
++
++      expect(tracker.isUrlCoolingDown(cos), isFalse);
++      expect(tracker.statsForHost('upos-sz-mirrorcos.bilivideo.com')?.score, greaterThan(-3));
++    });
++
++    test('extractFailedUrl parses URLs from mpv error messages', () {
++      expect(
++        CdnAutoSelector.extractFailedUrl(
++          'Failed to open https://upos-sz-mirrorcos.bilivideo.com/upgcxcode/a.m4s?a=1&b=2.',
++        ),
++        'https://upos-sz-mirrorcos.bilivideo.com/upgcxcode/a.m4s?a=1&b=2',
++      );
++    });
++  });
++}
 diff --git a/test/utils/dlna_utils_test.dart b/test/utils/dlna_utils_test.dart
+index 193d7d7..7f5adaf 100644
 --- a/test/utils/dlna_utils_test.dart
 +++ b/test/utils/dlna_utils_test.dart
 @@ -36,7 +36,7 @@ void main() {
@@ -204,4 +1640,3 @@ diff --git a/test/utils/dlna_utils_test.dart b/test/utils/dlna_utils_test.dart
  
    test('DIDL metadata stays escaped inside the SOAP text argument', () {
      final soap = XmlText.setPlayURLXml(
-
