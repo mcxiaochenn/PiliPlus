@@ -547,10 +547,10 @@ index 3aa7d7d..af3594c 100644
  
 diff --git a/lib/utils/cdn_auto_selector.dart b/lib/utils/cdn_auto_selector.dart
 new file mode 100644
-index 0000000..7d83d8f
+index 0000000..9a3c490
 --- /dev/null
 +++ b/lib/utils/cdn_auto_selector.dart
-@@ -0,0 +1,773 @@
+@@ -0,0 +1,785 @@
 +import 'dart:async' show StreamSubscription, Timer;
 +
 +import 'package:PiliPlus/models/common/video/cdn_type.dart';
@@ -1250,17 +1250,29 @@ index 0000000..7d83d8f
 +
 +    if (onlyAudio) {
 +      switchAudio = true;
-+    } else if (failedUrl != null &&
-+        currAudio != null &&
-+        (failedUrl == currAudio ||
-+            (CdnHealthTracker.extractHost(failedUrl) != null &&
-+                CdnHealthTracker.extractHost(failedUrl) ==
-+                    CdnHealthTracker.extractHost(currAudio) &&
-+                CdnHealthTracker.extractHost(failedUrl) !=
-+                    CdnHealthTracker.extractHost(currVideo ?? '')))) {
-+      switchAudio = true;
-+    } else if (failedUrl != null && currVideo != null && failedUrl == currVideo) {
-+      switchVideo = true;
++    } else if (failedUrl != null) {
++      final failedHost = CdnHealthTracker.extractHost(failedUrl);
++      final videoHost = currVideo == null
++          ? null
++          : CdnHealthTracker.extractHost(currVideo);
++      final audioHost = currAudio == null
++          ? null
++          : CdnHealthTracker.extractHost(currAudio);
++
++      final matchesVideo =
++          currVideo != null &&
++          (failedUrl == currVideo ||
++              (failedHost != null && failedHost == videoHost));
++      final matchesAudio =
++          currAudio != null &&
++          (failedUrl == currAudio ||
++              (failedHost != null && failedHost == audioHost));
++
++      if (matchesVideo) switchVideo = true;
++      if (matchesAudio) switchAudio = true;
++      if (!switchVideo && !switchAudio) {
++        switchVideo = true;
++      }
 +    } else {
 +      switchVideo = true;
 +      if (currAudio != null &&
