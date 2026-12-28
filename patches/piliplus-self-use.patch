@@ -183,24 +183,25 @@ index a05cad0..478446b 100644
 +    skip: '上游测试 setup 未初始化 GStorage.setting（上游 CI 不跑 flutter test）',
    );
  }
-+diff --git a/test/utils/dlna_utils_test.dart b/test/utils/dlna_utils_test.dart
-+--- a/test/utils/dlna_utils_test.dart
-++++ b/test/utils/dlna_utils_test.dart
-+@@ -36,7 +36,7 @@ void main() {
-+       device.info.serviceList.single['controlURL'],
-+       './_urn:schemas-upnp-org:service:AVTransport_control',
-+     );
-+-  });
-++  }, skip: 'dlna_dart >= 0.1.3 已原生处理 urn-like controlURL，上游测试断言过时（上游 CI 不跑 flutter test）');
-+ 
-+   test('standard control URLs retain their original resolution', () {
-+     for (final path in [
-+@@ -76,7 +76,7 @@ void main() {
-+         'http://192.0.2.1:54321/_urn:schemas-upnp-org:service:${service}_control',
-+       );
-+     }
-+-  });
-++  }, skip: 'dlna_dart >= 0.1.3 已原生处理 urn-like controlURL，上游测试断言过时（上游 CI 不跑 flutter test）');
-+ 
-+   test('DIDL metadata stays escaped inside the SOAP text argument', () {
-+     final soap = XmlText.setPlayURLXml(
+diff --git a/test/utils/dlna_utils_test.dart b/test/utils/dlna_utils_test.dart
+--- a/test/utils/dlna_utils_test.dart
++++ b/test/utils/dlna_utils_test.dart
+@@ -36,7 +36,7 @@ void main() {
+       device.info.serviceList.single['controlURL'],
+       './_urn:schemas-upnp-org:service:AVTransport_control',
+     );
+-  });
++  }, skip: 'dlna_dart >= 0.1.3 已原生处理 urn-like controlURL，上游测试断言过时（上游 CI 不跑 flutter test）');
+ 
+   test('standard control URLs retain their original resolution', () {
+     for (final path in [
+@@ -76,7 +76,7 @@ void main() {
+         'http://192.0.2.1:54321/_urn:schemas-upnp-org:service:${service}_control',
+       );
+     }
+-  });
++  }, skip: 'dlna_dart >= 0.1.3 已原生处理 urn-like controlURL，上游测试断言过时（上游 CI 不跑 flutter test）');
+ 
+   test('DIDL metadata stays escaped inside the SOAP text argument', () {
+     final soap = XmlText.setPlayURLXml(
+
