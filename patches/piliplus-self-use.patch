@@ -191,7 +191,7 @@ index b33f61e..42513c0 100644
    }
  }
 diff --git a/lib/pages/video/controller.dart b/lib/pages/video/controller.dart
-index 9cd5595..d09a1d6 100644
+index 0c84947..ce66827 100644
 --- a/lib/pages/video/controller.dart
 +++ b/lib/pages/video/controller.dart
 @@ -53,6 +53,7 @@ import 'package:PiliPlus/plugin/pl_player/models/heart_beat_type.dart';
@@ -236,7 +236,7 @@ index 9cd5595..d09a1d6 100644
      }
  
      playerInit();
-@@ -720,7 +730,13 @@ class VideoDetailController extends GetxController
+@@ -725,7 +735,13 @@ class VideoDetailController extends GetxController
      await plPlayerController.setDataSource(
        isFileSource
            ? FileSource.fromEntry(entry)
@@ -251,7 +251,7 @@ index 9cd5595..d09a1d6 100644
        seekTo: seek,
        duration: data.timeLength == null
            ? null
-@@ -887,11 +903,16 @@ class VideoDetailController extends GetxController
+@@ -892,11 +908,16 @@ class VideoDetailController extends GetxController
                sb.write('%${video.length}%$video,length=${i.length! / 1000};');
              }
              videoUrl = sb.toString();
@@ -269,7 +269,7 @@ index 9cd5595..d09a1d6 100644
  
            // 实际为FLV/MP4格式，但已被淘汰，这里仅做兜底处理
            final videoQuality = VideoQuality.fromFormat(
-@@ -946,7 +967,8 @@ class VideoDetailController extends GetxController
+@@ -951,7 +972,8 @@ class VideoDetailController extends GetxController
        currentDecodeFormats = targetDecode;
        currentVideoQa.value = VideoQuality.fromCode(targetQuality);
        _setVideoHeight();
@@ -279,7 +279,7 @@ index 9cd5595..d09a1d6 100644
  
        AudioItem? firstAudio;
        final audioList = dash.audio;
-@@ -955,10 +977,15 @@ class VideoDetailController extends GetxController
+@@ -960,10 +982,15 @@ class VideoDetailController extends GetxController
            audioList,
            plPlayerController.cacheAudioQa,
          );
@@ -296,7 +296,7 @@ index 9cd5595..d09a1d6 100644
        }
        await initPlayerIfNeeded(autoFullScreenFlag);
      } else {
-@@ -1264,6 +1291,8 @@ class VideoDetailController extends GetxController
+@@ -1269,6 +1296,8 @@ class VideoDetailController extends GetxController
      defaultST = null;
      videoUrl = null;
      audioUrl = null;
@@ -306,7 +306,7 @@ index 9cd5595..d09a1d6 100644
      // danmaku
      savedDanmaku = null;
 diff --git a/lib/plugin/pl_player/controller.dart b/lib/plugin/pl_player/controller.dart
-index 9573b92..84e9c34 100644
+index 5424dd4..9918364 100644
 --- a/lib/plugin/pl_player/controller.dart
 +++ b/lib/plugin/pl_player/controller.dart
 @@ -35,6 +35,7 @@ import 'package:PiliPlus/utils/accounts.dart';
@@ -1336,26 +1336,6 @@ index 0000000..9a3c490
 +    );
 +  }
 +}
-diff --git a/test/utils/accounts/deleted_account_test.dart b/test/utils/accounts/deleted_account_test.dart
-index 17b58ab..2c6cafb 100644
---- a/test/utils/accounts/deleted_account_test.dart
-+++ b/test/utils/accounts/deleted_account_test.dart
-@@ -52,7 +52,7 @@ void main() {
-     await persistLateResponse;
- 
-     expect(Accounts.account.containsKey('123'), isFalse);
--  });
-+  }, skip: '上游测试 setup 未初始化 GStorage.setting（上游 CI 不跑 flutter test）');
- 
-   test(
-     'delete tombstone is active before asynchronous deletion completes',
-@@ -66,5 +66,6 @@ void main() {
- 
-       expect(Accounts.account.containsKey('123'), isFalse);
-     },
-+    skip: '上游测试 setup 未初始化 GStorage.setting（上游 CI 不跑 flutter test）',
-   );
- }
 diff --git a/test/utils/cdn_auto_selector_test.dart b/test/utils/cdn_auto_selector_test.dart
 new file mode 100644
 index 0000000..6df1732
@@ -1630,25 +1610,3 @@ index 0000000..6df1732
 +    });
 +  });
 +}
-diff --git a/test/utils/dlna_utils_test.dart b/test/utils/dlna_utils_test.dart
-index 193d7d7..7f5adaf 100644
---- a/test/utils/dlna_utils_test.dart
-+++ b/test/utils/dlna_utils_test.dart
-@@ -36,7 +36,7 @@ void main() {
-       device.info.serviceList.single['controlURL'],
-       './_urn:schemas-upnp-org:service:AVTransport_control',
-     );
--  });
-+  }, skip: 'dlna_dart >= 0.1.3 已原生处理 urn-like controlURL，上游测试断言过时（上游 CI 不跑 flutter test）');
- 
-   test('standard control URLs retain their original resolution', () {
-     for (final path in [
-@@ -76,7 +76,7 @@ void main() {
-         'http://192.0.2.1:54321/_urn:schemas-upnp-org:service:${service}_control',
-       );
-     }
--  });
-+  }, skip: 'dlna_dart >= 0.1.3 已原生处理 urn-like controlURL，上游测试断言过时（上游 CI 不跑 flutter test）');
- 
-   test('DIDL metadata stays escaped inside the SOAP text argument', () {
-     final soap = XmlText.setPlayURLXml(
